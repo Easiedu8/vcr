@@ -14,21 +14,31 @@ Safety model (read this before running with --apply):
   - Every run that applies changes writes a manifest (a JSON log of
     every move). --undo reverses the most recent run using that log.
 
-Matching:
-  - Filename keyword rules (e.g. "invoice" -> Finance/) — case-insensitive,
-    checked first, in rule order.
-  - Extension rules (e.g. .dmg/.pkg -> Installers/) as a fallback.
-  - Optional age rule (--archive-age N) for anything untouched in N days
-    that didn't match anything else.
-  - Optional --content flag also greps INSIDE small plaintext files
-    (.txt .md .csv .log .json) for keyword matches — off by default
-    since it's slower and most keyword cleanup is filename-driven.
+Matching, in priority order:
+  1. Region rules — ONLY for spreadsheet-type files (.xlsx/.xls/.xlsm/.csv/
+     .numbers/.ods): filename tokens checked against region codes (EMEA,
+     APAC, UK, NO, US, NA, ...) -> Regions/<CODE>/. Short codes like "NO"
+     or "UK" require an exact token match (split on non-alphanumeric
+     characters) so they don't false-positive inside words like "notes"
+     or "truck".
+  2. Filename keyword rules (e.g. "invoice" -> Finance/) — same exact-token
+     safety for short keywords, substring match for longer ones.
+  3. Optional --content flag also greps INSIDE small plaintext files
+     (.txt .md .csv .log .json) for keyword matches — off by default
+     since it's slower and most keyword cleanup is filename-driven.
+  4. Extension rules (broad coverage: images, docs, spreadsheets, code,
+     archives, installers, video, audio, fonts, ebooks...) as a fallback
+     for anything that didn't match a keyword or region.
+  5. Age rule (--archive-age N, default 180 days) for anything STILL
+     unmatched that hasn't been touched in N days -> Archive/. Set
+     --archive-age 0 to disable this.
 
 Usage:
     python3 downloads_cleanup.py                       # preview only
     python3 downloads_cleanup.py --apply                # preview, confirm, then move
     python3 downloads_cleanup.py --apply --yes           # move, no confirmation prompt
     python3 downloads_cleanup.py --keyword "tax:Finance/Tax"
+    python3 downloads_cleanup.py --region "dach:Regions/DACH"
     python3 downloads_cleanup.py --archive-age 90
     python3 downloads_cleanup.py --content
     python3 downloads_cleanup.py --undo                  # revert the last applied run
@@ -36,6 +46,7 @@ Usage:
 
 import argparse
 import json
+import re
 import sys
 import time
 from datetime import datetime
@@ -44,6 +55,8 @@ from pathlib import Path
 MANIFEST_DIRNAME = ".cleanup_manifests"
 CONTENT_EXTENSIONS = {".txt", ".md", ".csv", ".log", ".json"}
 CONTENT_READ_LIMIT = 200_000  # bytes — cap so huge files don't slow the scan
+SPREADSHEET_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".csv", ".numbers", ".ods"}
+EXACT_MATCH_LENGTH = 4  # keywords this short or shorter must match a whole filename token
 
 # (keywords, destination subfolder) — first match wins, so order matters.
 DEFAULT_KEYWORD_RULES = [
@@ -54,13 +67,46 @@ DEFAULT_KEYWORD_RULES = [
     (["wallpaper", "background"], "Pictures/Wallpapers"),
 ]
 
+# Region codes for spreadsheets only (see SPREADSHEET_EXTENSIONS above).
+# Add more with --region "code:Regions/CODE" — repeatable.
+DEFAULT_REGION_RULES = [
+    (["emea"], "Regions/EMEA"),
+    (["apac"], "Regions/APAC"),
+    (["uk", "gb"], "Regions/UK"),
+    (["no", "norway"], "Regions/NO"),
+    (["us", "usa"], "Regions/US"),
+    (["na"], "Regions/NA"),
+    (["latam"], "Regions/LATAM"),
+    (["anz"], "Regions/ANZ"),
+]
+
 EXTENSION_RULES = {
-    ".dmg": "Installers", ".pkg": "Installers", ".exe": "Installers", ".msi": "Installers",
-    ".zip": "Archives/Compressed", ".rar": "Archives/Compressed", ".7z": "Archives/Compressed",
-    ".tar": "Archives/Compressed", ".gz": "Archives/Compressed",
-    ".mp4": "Videos", ".mov": "Videos", ".avi": "Videos", ".mkv": "Videos",
-    ".mp3": "Audio", ".wav": "Audio", ".m4a": "Audio",
+    # images
+    **{ext: "Pictures" for ext in
+       (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".tif", ".heic", ".webp", ".svg")},
+    # word processing
+    **{ext: "Documents/Word" for ext in (".doc", ".docx", ".rtf", ".pages", ".odt")},
+    # presentations
+    **{ext: "Documents/Presentations" for ext in (".ppt", ".pptx", ".key", ".odp")},
+    # spreadsheets (only reached if no region/keyword rule matched first)
+    **{ext: "Documents/Spreadsheets" for ext in SPREADSHEET_EXTENSIONS},
     ".pdf": "Documents/PDFs",
+    # code / data
+    **{ext: "Code" for ext in
+       (".py", ".js", ".ts", ".sh", ".json", ".ipynb", ".html", ".css", ".java", ".cpp", ".c", ".rb", ".go")},
+    # archives
+    **{ext: "Archives/Compressed" for ext in (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2")},
+    # installers / disk images
+    **{ext: "Installers" for ext in (".dmg", ".pkg", ".exe", ".msi", ".deb", ".appimage", ".iso")},
+    # video
+    **{ext: "Videos" for ext in (".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv")},
+    # audio
+    **{ext: "Audio" for ext in (".mp3", ".wav", ".m4a", ".flac", ".aac")},
+    # fonts
+    **{ext: "Fonts" for ext in (".ttf", ".otf", ".woff", ".woff2")},
+    # ebooks
+    **{ext: "Books" for ext in (".epub", ".mobi", ".azw3")},
+    ".torrent": "Torrents",
 }
 
 
@@ -75,13 +121,30 @@ def parse_keyword_arg(spec):
 
 
 def load_rules(args):
-    rules = [parse_keyword_arg(k) for k in args.keyword] if args.keyword else []
+    keyword_rules = [parse_keyword_arg(k) for k in args.keyword] if args.keyword else []
     if args.rules:
         with open(args.rules) as f:
             custom = json.load(f)
-        rules += [(r["keywords"], r["folder"]) for r in custom]
-    rules += DEFAULT_KEYWORD_RULES
-    return rules
+        keyword_rules += [(r["keywords"], r["folder"]) for r in custom]
+    keyword_rules += DEFAULT_KEYWORD_RULES
+
+    region_rules = [parse_keyword_arg(r) for r in args.region] if args.region else []
+    region_rules += DEFAULT_REGION_RULES
+
+    return keyword_rules, region_rules
+
+
+def tokenize(name_lower):
+    return set(t for t in re.split(r"[^a-z0-9]+", name_lower) if t)
+
+
+def keyword_hit(name_lower, tokens, keyword):
+    """Short keywords (<=4 chars, e.g. 'no', 'uk', 'apac') must match a
+    whole filename token to avoid false positives like 'no' inside
+    'notes.xlsx'. Longer keywords use a plain substring check."""
+    if len(keyword) <= EXACT_MATCH_LENGTH:
+        return keyword in tokens
+    return keyword in name_lower
 
 
 def content_matches(path, keywords):
@@ -93,24 +156,32 @@ def content_matches(path, keywords):
         return None
 
 
-def classify(path, keyword_rules, args):
+def classify(path, keyword_rules, region_rules, args):
     """Return (destination_folder, reason) or (None, None) if unmatched."""
     name_lower = path.name.lower()
+    tokens = tokenize(name_lower)
+    ext = path.suffix.lower()
+
+    if ext in SPREADSHEET_EXTENSIONS:
+        for keywords, folder in region_rules:
+            hit = next((kw for kw in keywords if keyword_hit(name_lower, tokens, kw)), None)
+            if hit:
+                return folder, f"region matched '{hit}'"
 
     for keywords, folder in keyword_rules:
-        hit = next((kw for kw in keywords if kw in name_lower), None)
+        hit = next((kw for kw in keywords if keyword_hit(name_lower, tokens, kw)), None)
         if hit:
             return folder, f"filename matched '{hit}'"
 
-    if args.content and path.suffix.lower() in CONTENT_EXTENSIONS:
+    if args.content and ext in CONTENT_EXTENSIONS:
         for keywords, folder in keyword_rules:
             hit = content_matches(path, keywords)
             if hit:
                 return folder, f"file contents matched '{hit}'"
 
-    ext_folder = EXTENSION_RULES.get(path.suffix.lower())
+    ext_folder = EXTENSION_RULES.get(ext)
     if ext_folder:
-        return ext_folder, f"extension {path.suffix.lower()}"
+        return ext_folder, f"extension {ext}"
 
     if args.archive_age:
         age_days = (time.time() - path.stat().st_mtime) / 86400
@@ -133,10 +204,10 @@ def scan(target_dir, args):
     return entries
 
 
-def build_plan(entries, keyword_rules, args):
+def build_plan(entries, keyword_rules, region_rules, args):
     plan = []  # list of (src_path, dest_folder, reason)
     for path in entries:
-        folder, reason = classify(path, keyword_rules, args)
+        folder, reason = classify(path, keyword_rules, region_rules, args)
         if folder:
             plan.append((path, folder, reason))
     return plan
@@ -239,11 +310,14 @@ def main():
     parser.add_argument("--yes", action="store_true", help="skip the confirmation prompt when applying")
     parser.add_argument("--keyword", action="append", metavar="word:Folder",
                          help="add a custom keyword rule, e.g. --keyword 'tax:Finance/Tax'. Repeatable.")
+    parser.add_argument("--region", action="append", metavar="code:Folder",
+                         help="add a custom region rule for spreadsheets, e.g. --region 'dach:Regions/DACH'. "
+                              "Repeatable. Defaults already cover EMEA/APAC/UK/NO/US/NA/LATAM/ANZ.")
     parser.add_argument("--rules", type=Path, help="JSON file with [{'keywords': [...], 'folder': ...}, ...]")
     parser.add_argument("--content", action="store_true",
                          help="also search inside small plaintext files (.txt/.md/.csv/.log/.json)")
-    parser.add_argument("--archive-age", type=int, default=0, metavar="DAYS",
-                         help="move unmatched files older than DAYS to Archive/ (0 = disabled)")
+    parser.add_argument("--archive-age", type=int, default=180, metavar="DAYS",
+                         help="move unmatched files older than DAYS to Archive/ (default: 180, 0 = disabled)")
     parser.add_argument("--include-hidden", action="store_true", help="include dotfiles in the scan")
     parser.add_argument("--undo", nargs="?", const=True, metavar="manifest_file.json",
                          help="revert the most recent applied run, or a specific manifest file")
@@ -259,9 +333,9 @@ def main():
         undo(target_dir, manifest_name)
         return
 
-    keyword_rules = load_rules(args)
+    keyword_rules, region_rules = load_rules(args)
     entries = scan(target_dir, args)
-    plan = build_plan(entries, keyword_rules, args)
+    plan = build_plan(entries, keyword_rules, region_rules, args)
     unmatched = len(entries) - len(plan)
 
     print(f"Scanned {target_dir} — {len(entries)} files.")
