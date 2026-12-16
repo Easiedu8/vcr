@@ -1,0 +1,124 @@
+{
+  "name": "Campaign helper (safer)",
+  "nodes": [
+    {
+      "name": "Team chat",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "parameters": {
+        "public": true,
+        "authentication": "n8nUserAuth"
+      },
+      "id": "0",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Campaign agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "parameters": {},
+      "id": "1",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Read campaign stats",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "parameters": {
+        "url": "https://graph.facebook.com/v23.0/act_123/insights"
+      },
+      "id": "2",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Ask in Slack",
+      "type": "n8n-nodes-base.slackHitlTool",
+      "parameters": {},
+      "id": "3",
+      "typeVersion": 1,
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Change campaign budget",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v23.0/{{ $fromAI('campaign_id') }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "daily_budget",
+              "value": "={{ $fromAI('daily_budget') }}"
+            }
+          ]
+        }
+      },
+      "id": "4",
+      "typeVersion": 1,
+      "position": [
+        800,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Team chat": {
+      "main": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read campaign stats": {
+      "ai_tool": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask in Slack": {
+      "ai_tool": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change campaign budget": {
+      "ai_tool": [
+        [
+          {
+            "node": "Ask in Slack",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {}
+}

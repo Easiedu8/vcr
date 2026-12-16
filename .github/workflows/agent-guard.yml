@@ -1,0 +1,28 @@
+name: Agent Guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest discover -s tests
+      # Add your own exports to workflows/ and they are scanned on every pull request.
+      - name: Scan n8n workflows
+        run: |
+          if [ -d workflows ]; then python agent_guard.py workflows; else echo "no workflows/ folder"; fi
