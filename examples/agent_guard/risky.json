@@ -1,0 +1,126 @@
+{
+  "name": "Campaign helper (risky)",
+  "nodes": [
+    {
+      "name": "Public chat",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "parameters": {
+        "public": true
+      },
+      "id": "0",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Campaign agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "parameters": {},
+      "id": "1",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Read campaign stats",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "parameters": {
+        "url": "https://graph.facebook.com/v23.0/act_123/insights"
+      },
+      "id": "2",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Change campaign budget",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v23.0/{{ $fromAI('campaign_id') }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "daily_budget",
+              "value": "={{ $fromAI('daily_budget') }}"
+            }
+          ]
+        }
+      },
+      "id": "3",
+      "typeVersion": 1,
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Email client",
+      "type": "n8n-nodes-base.gmailTool",
+      "parameters": {
+        "sendTo": "={{ $fromAI('to') }}",
+        "message": "={{ $fromAI('message') }}"
+      },
+      "id": "4",
+      "typeVersion": 1,
+      "position": [
+        800,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Public chat": {
+      "main": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read campaign stats": {
+      "ai_tool": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change campaign budget": {
+      "ai_tool": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email client": {
+      "ai_tool": [
+        [
+          {
+            "node": "Campaign agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {}
+}
